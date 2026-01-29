@@ -201,8 +201,65 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 
-# Marimo
-marimo/_static/
-marimo/_lsp/
-__marimo__/
-# VBank-updates/
+# VoiceBank additions (microservices, cache, and runtime files)
+
+# Service logs and runtime
+VBank-updates/services/logs/
+VBank-updates/services/.pids/
+VBank-updates/services/.service-pids
+VBank-updates/services/banking-service/logs/
+VBank-updates/services/face-auth-service/logs/
+VBank-updates/services/voice-auth-service/logs/
+
+# Local environment and secrets
+VBank-updates/services/*/.env
+VBank-updates/services/*/.env.example
+VBank-updates/services/banking-service/__pycache__/
+VBank-updates/services/face-auth-service/__pycache__/
+VBank-updates/services/voice-auth-service/__pycache__/
+VBank-updates/services/banking-service/app/__pycache__/
+VBank-updates/services/face-auth-service/app/__pycache__/
+VBank-updates/services/voice-auth-service/app/__pycache__/
+
+# Data and database
+VBank-updates/services/data/
+VBank-updates/services/dump.rdb
+/opt/homebrew/var/mongodb/
+
+# Model and temp files
+VBank-updates/voice_recognition/pretrained_model/
+VBank-updates/voice_recognition/app/__pycache__/
+VBank-updates/voice_recognition/app/static/scripts/__pycache__/
+VBank-updates/voice_recognition/app/static/styles/__pycache__/
+VBank-updates/voice_recognition/app/__main__.pyc
+VBank-updates/voice_recognition/instance/
+VBank-updates/voice_recognition/app/__pycache__/
+
+# Jupyter and notebook cache
+.ipynb_checkpoints/
+
+# System and editor
+.DS_Store
+.vscode/
+
+# Misc
+*.log
+*.pid
+*.pyc
+*.pyo
+*.pyd
+*.db
+*.sqlite3
+*.sqlite3-journal
+*.wav
+*.gif
+*.png
+*.jpg
+*.jpeg
+*.mp3
+*.ogg
+*.flac
+*.tmp
+*.bak
+
+# End VoiceBank additions
