@@ -85,13 +85,49 @@ async def get_user_by_email(email: str, use_cache: bool = True) -> Optional[dict
 
 async def get_user_by_user_id(user_id: str) -> Optional[dict]:
     """
-    Get user by user_id (for transfers)
+    Get user by user_id (for transfers) - case-insensitive search
     """
     users = get_users_collection()
-    user = await users.find_one({"user_id": user_id})
+    # Case-insensitive regex search
+    user = await users.find_one({
+        "user_id": {"$regex": f"^{user_id}$", "$options": "i"}
+    })
     
     if user:
         user["_id"] = str(user["_id"])
+    
+    return user
+
+
+async def get_user_by_identifier(identifier: str) -> Optional[dict]:
+    """
+    Get user by user_id OR email (case-insensitive)
+    
+    This allows transfers to be initiated using either:
+    - user_id (e.g., "john_doe")
+    - email (e.g., "john@example.com")
+    
+    Args:
+        identifier: User ID or email address
+        
+    Returns:
+        User document if found, None otherwise
+    """
+    users = get_users_collection()
+    
+    # Case-insensitive search on both user_id and email
+    user = await users.find_one({
+        "$or": [
+            {"user_id": {"$regex": f"^{identifier}$", "$options": "i"}},
+            {"email": {"$regex": f"^{identifier}$", "$options": "i"}}
+        ]
+    })
+    
+    if user:
+        user["_id"] = str(user["_id"])
+        logger.debug(f"Found user by identifier '{identifier}': {user['email']}")
+    else:
+        logger.debug(f"No user found for identifier: {identifier}")
     
     return user
 
@@ -236,6 +272,11 @@ async def transfer_money(
     """
     Transfer money between users
     
+    Args:
+        from_email: Sender's email
+        to_user_id: Recipient's user_id OR email (case-insensitive)
+        amount: Amount to transfer
+    
     Returns:
         Dict with success status, message, and new balance
     """
@@ -248,8 +289,8 @@ async def transfer_money(
     if sender["balance"] < amount:
         return {"success": False, "error": "Insufficient balance"}
     
-    # Get recipient
-    recipient = await get_user_by_user_id(to_user_id)
+    # Get recipient using case-insensitive search on both user_id and email
+    recipient = await get_user_by_identifier(to_user_id)
     if not recipient:
         return {"success": False, "error": f"Recipient '{to_user_id}' not found"}
     

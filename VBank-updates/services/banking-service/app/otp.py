@@ -101,10 +101,18 @@ async def verify_otp_text(user_email: str, spoken_text: str) -> Tuple[bool, str]
     
     # Threshold: 85% similarity
     if best_similarity >= 0.85:
-        await delete_otp(user_email)  # OTP is single use
+        # Note: OTP deletion is now handled by the caller to support retry scenarios
+        # where voice verification might fail after OTP text matches
         return True, "OTP verified"
     else:
         return False, f"OTP mismatch (similarity: {best_similarity:.2f})"
+
+
+async def delete_user_otp(user_email: str) -> bool:
+    """
+    Delete OTP for a user (call after successful full verification)
+    """
+    return await delete_otp(user_email)
 
 
 def extract_digits_from_speech(text: str) -> str:

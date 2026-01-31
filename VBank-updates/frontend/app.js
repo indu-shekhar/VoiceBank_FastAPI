@@ -784,6 +784,27 @@ function showTransferModal() {
 
 function closeModal(modalId) {
     document.getElementById(modalId).classList.remove('active');
+    
+    // If closing transfer modal with a pending transfer, cancel it
+    if (modalId === 'transferModal' && state.secureTransfer?.transactionToken) {
+        cancelPendingTransfer();
+    }
+}
+
+async function cancelPendingTransfer() {
+    try {
+        await fetch(`${CONFIG.API_BASE_URL}/api/v1/banking/transfer/cancel`, {
+            method: 'DELETE',
+            headers: {
+                'Authorization': `Bearer ${state.accessToken}`
+            }
+        });
+        console.log('Pending transfer cancelled');
+    } catch (error) {
+        console.error('Failed to cancel pending transfer:', error);
+    }
+    // Always reset local state
+    resetTransferForm();
 }
 
 function setupTransferForm() {
@@ -934,10 +955,25 @@ async function verifySecureTransfer() {
         } else {
             let errorMsg = data.error || 'Transfer verification failed';
             if (!data.otp_match) {
-                errorMsg = 'OTP mismatch - please try again';
+                errorMsg = 'OTP mismatch - please speak the OTP more clearly';
             } else if (!data.voice_match) {
-                errorMsg = 'Voice verification failed - voice does not match';
+                errorMsg = 'Voice verification failed - your voice does not match the enrolled voiceprint';
             }
+            
+            // Check if retry is possible
+            if (data.can_retry) {
+                errorMsg += '. You can try again or regenerate a new OTP.';
+                showRegenerateOTPButton();
+            } else {
+                // Cannot retry - need to start fresh
+                errorMsg += '. Please initiate a new transfer.';
+                // Reset after a delay
+                setTimeout(() => {
+                    closeModal('transferModal');
+                    resetTransferForm();
+                }, 3000);
+            }
+            
             showStatus('transferOtpStatus', errorMsg, 'error');
         }
     } catch (error) {
@@ -955,59 +991,84 @@ function resetTransferForm() {
     document.getElementById('transferOtpAudioPreview').style.display = 'none';
     const recordBtn = document.getElementById('transferOtpRecordBtn');
     if (recordBtn) recordBtn.querySelector('span').textContent = 'Record OTP';
+    // Hide regenerate button if visible
+    hideRegenerateOTPButton();
 }
 
-// Legacy simple transfer function (for testing without OTP)
-async function handleTransfer() {
-    const recipientId = document.getElementById('recipientId').value;
-    const amount = parseFloat(document.getElementById('transferAmount').value);
-    
-    if (!recipientId || !amount || amount <= 0) {
-        showStatus('transferStatus', 'Please enter valid recipient and amount', 'error');
-        return;
+function showRegenerateOTPButton() {
+    let btn = document.getElementById('regenerateOTPBtn');
+    if (!btn) {
+        // Create the button if it doesn't exist
+        btn = document.createElement('button');
+        btn.id = 'regenerateOTPBtn';
+        btn.className = 'btn btn-secondary';
+        btn.innerHTML = '🔄 Get New OTP';
+        btn.addEventListener('click', regenerateTransferOTP);
+        
+        // Insert after the verify button
+        const verifyBtn = document.getElementById('verifySecureTransferBtn');
+        if (verifyBtn && verifyBtn.parentNode) {
+            verifyBtn.parentNode.insertBefore(btn, verifyBtn.nextSibling);
+        }
     }
-    
-    showLoading('Processing transfer...');
+    btn.style.display = 'inline-block';
+}
+
+function hideRegenerateOTPButton() {
+    const btn = document.getElementById('regenerateOTPBtn');
+    if (btn) {
+        btn.style.display = 'none';
+    }
+}
+
+async function regenerateTransferOTP() {
+    showLoading('Generating new OTP...');
     
     try {
-        const response = await fetch(`${CONFIG.API_BASE_URL}/api/v1/banking/transfer`, {
+        const response = await fetch(`${CONFIG.API_BASE_URL}/api/v1/banking/transfer/regenerate-otp`, {
             method: 'POST',
             headers: {
-                'Authorization': `Bearer ${state.accessToken}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                recipient_user_id: recipientId,
-                amount: amount
-            })
+                'Authorization': `Bearer ${state.accessToken}`
+            }
         });
         
         const data = await response.json();
         
         hideLoading();
         
-        if (response.ok && data.success) {
-            state.user.balance = data.new_balance;
-            document.getElementById('balanceDisplay').textContent = formatCurrency(data.new_balance);
+        if (data.success) {
+            // Update OTP text display
+            state.secureTransfer.otpText = data.otp_text;
+            state.secureTransfer.expiresAt = Date.now() + (data.expires_in * 1000);
             
-            closeModal('transferModal');
-            showToast(`Successfully transferred ${formatCurrency(amount)} to ${recipientId}`, 'success');
+            document.getElementById('transferOtpTextDisplay').textContent = data.otp_text;
             
-            // Refresh transactions
-            await loadTransactions();
+            // Reset timer
+            startTransferOTPCountdown();
             
-            // Clear form
-            document.getElementById('recipientId').value = '';
-            document.getElementById('transferAmount').value = '';
+            // Clear previous recording
+            audioBlobs.transferOtp = null;
+            document.getElementById('transferOtpAudioPreview').style.display = 'none';
+            const recordBtn = document.getElementById('transferOtpRecordBtn');
+            if (recordBtn) recordBtn.querySelector('span').textContent = 'Record OTP';
+            
+            // Hide regenerate button until next failure
+            hideRegenerateOTPButton();
+            
+            showStatus('transferOtpStatus', 'New OTP generated! Please record and verify.', 'success');
+            showToast('New OTP generated. Please speak the new OTP.', 'info');
         } else {
-            showStatus('transferStatus', data.detail || data.error || 'Transfer failed', 'error');
+            showStatus('transferOtpStatus', data.detail || 'Failed to regenerate OTP', 'error');
         }
     } catch (error) {
         hideLoading();
-        console.error('Transfer error:', error);
-        showStatus('transferStatus', 'Network error', 'error');
+        console.error('Regenerate OTP error:', error);
+        showStatus('transferOtpStatus', 'Network error while regenerating OTP', 'error');
     }
 }
+
+// NOTE: All transfers now require OTP verification for security
+// The unsecured /transfer endpoint has been removed from the backend
 
 // ===== OTP Verification =====
 function showOTPModal() {
@@ -1168,6 +1229,24 @@ async function processVoiceCommand(audioBlob) {
                 if (data.result.balance !== undefined) {
                     state.user.balance = data.result.balance;
                     document.getElementById('balanceDisplay').textContent = formatCurrency(data.result.balance);
+                }
+                
+                // Handle transfer requests that require OTP verification
+                if (data.result.requires_otp && data.result.recipient_user_id) {
+                    // Auto-fill transfer form and show modal
+                    document.getElementById('recipientId').value = data.result.recipient_user_id;
+                    document.getElementById('transferAmount').value = data.result.amount;
+                    
+                    commandResult.innerHTML = `
+                        <div class="result-card warning">
+                            <i class="fas fa-shield-alt"></i>
+                            ${data.result.message}
+                            <button class="btn btn-primary btn-sm" onclick="showTransferModal()" style="margin-top: 10px;">
+                                <i class="fas fa-lock"></i> Verify Transfer with OTP
+                            </button>
+                        </div>
+                    `;
+                    return;
                 }
                 
                 if (data.result.new_balance !== undefined) {
