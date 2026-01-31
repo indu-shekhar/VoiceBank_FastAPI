@@ -186,7 +186,8 @@ def verify_voice(
     
     logger.debug(f"Voice verification: distance={distance:.4f}, threshold={threshold}, match={is_match}")
     
-    return is_match, float(distance)
+    # Convert numpy bool to Python bool for JSON serialization
+    return bool(is_match), float(distance)
 
 
 def cleanup_temp_file(file_path: str) -> None:

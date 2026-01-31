@@ -1,6 +1,8 @@
 """
 Banking Service - Banking Operations Routes
 """
+import uuid
+import json
 from typing import Optional
 
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, status, Form
@@ -11,7 +13,8 @@ from app.models import (
     BalanceResponse, TransferRequest, TransferResponse,
     TransactionHistoryResponse, TransactionRecord,
     OTPResponse, OTPVerifyRequest, OTPVerifyResponse,
-    IntentRequest, IntentResponse
+    IntentRequest, IntentResponse,
+    SecureTransferRequest, PendingTransferRequest
 )
 from app.auth import get_current_user
 from app.repository import (
@@ -21,6 +24,7 @@ from app.repository import (
 from app.otp import create_and_store_otp, verify_otp_text, transcribe_audio_bytes
 from app.intent import classify_and_extract
 from app.message_queue import mq_client
+from app.redis_client import get_redis
 
 settings = get_settings()
 router = APIRouter(prefix="/api/v1/banking", tags=["Banking Operations"])
@@ -51,7 +55,8 @@ async def transfer(
     current_user: dict = Depends(get_current_user)
 ):
     """
-    Transfer money to another user.
+    Transfer money to another user (simple - no OTP required).
+    NOTE: For production use, use /transfer/secure which requires OTP verification.
     
     Requires authentication.
     """
@@ -68,6 +73,191 @@ async def transfer(
         )
     
     return TransferResponse(**result)
+
+
+# ============= SECURE TRANSFER FLOW (OTP Required) =============
+
+@router.post("/transfer/initiate")
+async def initiate_secure_transfer(
+    request: PendingTransferRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Step 1: Initiate a secure transfer.
+    
+    Creates a pending transaction and generates OTP for verification.
+    Returns a transaction_token that must be used with OTP verification.
+    """
+    # Validate recipient exists
+    from app.repository import get_user_by_user_id
+    recipient = await get_user_by_user_id(request.recipient_user_id)
+    if not recipient:
+        raise HTTPException(status_code=404, detail="Recipient not found")
+    
+    # Validate sender has enough balance
+    sender = await get_user_by_email(current_user["email"])
+    if sender["balance"] < request.amount:
+        raise HTTPException(status_code=400, detail="Insufficient balance")
+    
+    # Create pending transaction token
+    transaction_token = str(uuid.uuid4())
+    pending_tx_data = {
+        "sender_email": current_user["email"],
+        "recipient_user_id": request.recipient_user_id,
+        "recipient_email": recipient["email"],
+        "amount": request.amount,
+        "status": "pending_otp",
+        "otp_verified": False,
+        "voice_verified": False
+    }
+    
+    # Store in Redis with 5 min TTL
+    redis = get_redis()
+    await redis.setex(
+        f"pending_tx:{transaction_token}",
+        300,  # 5 minutes TTL
+        json.dumps(pending_tx_data)
+    )
+    
+    # Generate OTP
+    otp_text, expires_in = await create_and_store_otp(current_user["email"])
+    
+    logger.info(f"Pending transfer initiated: {current_user['email']} -> {request.recipient_user_id}, amount: {request.amount}")
+    
+    return {
+        "success": True,
+        "message": "Transfer initiated. Please verify with OTP.",
+        "transaction_token": transaction_token,
+        "otp_text": otp_text,
+        "otp_expires_in": expires_in,
+        "recipient": request.recipient_user_id,
+        "amount": request.amount
+    }
+
+
+@router.post("/transfer/verify-otp")
+async def verify_transfer_otp(
+    audio: UploadFile = File(..., description="Audio of user speaking OTP"),
+    transaction_token: str = Form(..., description="Transaction token from initiate step"),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Step 2: Verify OTP for secure transfer.
+    
+    Verifies both:
+    1. OTP text matches (speech-to-text comparison)
+    2. Voice matches enrolled voice (speaker verification)
+    
+    If both pass, the transfer is executed.
+    """
+    audio_bytes = await audio.read()
+    
+    if len(audio_bytes) == 0:
+        raise HTTPException(status_code=400, detail="Empty audio file")
+    
+    # Get pending transaction
+    redis = get_redis()
+    pending_data = await redis.get(f"pending_tx:{transaction_token}")
+    
+    if not pending_data:
+        raise HTTPException(status_code=404, detail="Transaction expired or not found")
+    
+    pending_tx = json.loads(pending_data)
+    
+    # Verify transaction belongs to current user
+    if pending_tx["sender_email"] != current_user["email"]:
+        raise HTTPException(status_code=403, detail="Unauthorized transaction")
+    
+    # Get user for voice verification
+    user = await get_user_by_email(current_user["email"], use_cache=False)
+    
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Step 1: Transcribe and verify OTP text
+    try:
+        spoken_text = await transcribe_audio_bytes(audio_bytes)
+    except Exception as e:
+        logger.error(f"Transcription failed: {e}")
+        return {
+            "success": False,
+            "otp_match": False,
+            "voice_match": False,
+            "error": "Failed to transcribe audio"
+        }
+    
+    # Verify OTP text
+    otp_match, otp_reason = await verify_otp_text(current_user["email"], spoken_text)
+    
+    if not otp_match:
+        return {
+            "success": False,
+            "otp_match": False,
+            "voice_match": False,
+            "error": otp_reason
+        }
+    
+    # Step 2: Verify voice with relaxed threshold for OTP scenarios
+    try:
+        voice_result = await mq_client.verify_voice(
+            stored_embedding=user["voice_embedding"],
+            stored_shape=user["voice_embedding_shape"],
+            test_audio_bytes=audio_bytes,
+            threshold=settings.VOICE_VERIFY_THRESHOLD_OTP  # Relaxed threshold (0.85)
+        )
+        
+        voice_match = voice_result.get("success") and voice_result.get("is_match")
+        
+    except Exception as e:
+        logger.error(f"Voice verification failed: {e}")
+        return {
+            "success": False,
+            "otp_match": True,
+            "voice_match": False,
+            "error": "Voice verification service unavailable"
+        }
+    
+    if not voice_match:
+        return {
+            "success": False,
+            "otp_match": True,
+            "voice_match": False,
+            "error": f"Voice mismatch (distance: {voice_result.get('distance', 'N/A')})"
+        }
+    
+    # Both OTP and voice verified - execute the transfer
+    logger.info(f"OTP and voice verified for transfer: {current_user['email']} -> {pending_tx['recipient_user_id']}")
+    
+    result = await transfer_money(
+        from_email=current_user["email"],
+        to_user_id=pending_tx["recipient_user_id"],
+        amount=pending_tx["amount"]
+    )
+    
+    # Delete pending transaction
+    await redis.delete(f"pending_tx:{transaction_token}")
+    
+    if not result["success"]:
+        return {
+            "success": False,
+            "otp_match": True,
+            "voice_match": True,
+            "error": result.get("error", "Transfer failed")
+        }
+    
+    return {
+        "success": True,
+        "otp_match": True,
+        "voice_match": True,
+        "message": result.get("message", "Transfer completed successfully"),
+        "transaction_id": result.get("transaction_id"),
+        "new_balance": result.get("new_balance"),
+        "recipient": pending_tx["recipient_user_id"],
+        "amount": pending_tx["amount"]
+    }
+
+
+# ============= END SECURE TRANSFER FLOW =============
 
 
 @router.get("/transactions", response_model=TransactionHistoryResponse)

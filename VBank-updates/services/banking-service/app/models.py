@@ -78,6 +78,17 @@ class TransferRequest(BaseModel):
     amount: float = Field(..., gt=0)
 
 
+class SecureTransferRequest(BaseModel):
+    """Transfer request with pending transaction token from OTP verification"""
+    transaction_token: str = Field(..., description="Token received after OTP verification")
+
+
+class PendingTransferRequest(BaseModel):
+    """Initial transfer request to initiate OTP flow"""
+    recipient_user_id: str
+    amount: float = Field(..., gt=0)
+
+
 class TransactionRecord(BaseModel):
     transaction_id: Optional[str] = None
     acc_email: str

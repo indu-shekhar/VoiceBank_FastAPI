@@ -3,7 +3,7 @@ Banking Service - Redis Cache and Session Management
 """
 import json
 from typing import Optional, Any
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import redis.asyncio as redis
 from loguru import logger
@@ -11,6 +11,14 @@ from loguru import logger
 from app.config import get_settings
 
 settings = get_settings()
+
+
+class DateTimeEncoder(json.JSONEncoder):
+    """Custom JSON encoder for datetime objects"""
+    def default(self, obj):
+        if isinstance(obj, datetime):
+            return obj.isoformat()
+        return super().default(obj)
 
 # Global Redis client
 _redis: redis.Redis = None
@@ -157,7 +165,7 @@ async def cache_user_profile(email: str, profile: dict, ttl: int = None) -> bool
     try:
         ttl = ttl or settings.SESSION_CACHE_TTL
         key = f"user:{email}"
-        await _redis.setex(key, ttl, json.dumps(profile))
+        await _redis.setex(key, ttl, json.dumps(profile, cls=DateTimeEncoder))
         return True
     except Exception as e:
         logger.error(f"Failed to cache user profile: {e}")

@@ -104,7 +104,8 @@ def verify_face(
     
     logger.debug(f"Face verification: distance={distance:.4f}, tolerance={tolerance}, match={is_match}")
     
-    return is_match, float(distance)
+    # Convert numpy bool to Python bool for JSON serialization
+    return bool(is_match), float(distance)
 
 
 def detect_faces(image_path: str) -> List[dict]:
