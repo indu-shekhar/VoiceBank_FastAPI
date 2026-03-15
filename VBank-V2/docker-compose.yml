@@ -1,0 +1,126 @@
+# =============================================================================
+# VBank-V2 — Docker Compose Orchestration
+# All services, databases, and infrastructure in one command.
+# Usage: docker compose up --build
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # Infrastructure
+  # ---------------------------------------------------------------------------
+  mongodb:
+    image: mongo:7
+    container_name: vbank-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-voicebank_secret_2024}
+    volumes:
+      - mongodb_data:/data/db
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: vbank-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # Voice Authentication Service (Port 8001)
+  # ---------------------------------------------------------------------------
+  voice-auth:
+    build:
+      context: ./services/voice-auth
+      dockerfile: Dockerfile
+    container_name: vbank-voice-auth
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      - SERVICE_PORT=8001
+    volumes:
+      - voice_models:/tmp/speechbrain_models
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/api/v1/health')\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  # ---------------------------------------------------------------------------
+  # Face Authentication Service (Port 8002)
+  # ---------------------------------------------------------------------------
+  face-auth:
+    build:
+      context: ./services/face-auth
+      dockerfile: Dockerfile
+    container_name: vbank-face-auth
+    restart: unless-stopped
+    ports:
+      - "8002:8002"
+    environment:
+      - SERVICE_PORT=8002
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8002/api/v1/health')\""]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # ---------------------------------------------------------------------------
+  # Banking Service — Main Gateway (Port 8003)
+  # ---------------------------------------------------------------------------
+  banking:
+    build:
+      context: ./services/banking
+      dockerfile: Dockerfile
+    container_name: vbank-banking
+    restart: unless-stopped
+    ports:
+      - "8003:8003"
+    env_file:
+      - .env
+    environment:
+      - SERVICE_PORT=8003
+      - VOICE_AUTH_SERVICE_URL=http://voice-auth:8001
+      - FACE_AUTH_SERVICE_URL=http://face-auth:8002
+      - MONGODB_URL=mongodb://admin:voicebank_secret_2024@mongodb:27017/voicebank?authSource=admin
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      voice-auth:
+        condition: service_started
+      face-auth:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8003/health')\""]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  mongodb_data:
+    driver: local
+  redis_data:
+    driver: local
+  voice_models:
+    driver: local

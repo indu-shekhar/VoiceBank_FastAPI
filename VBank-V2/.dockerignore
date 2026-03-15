@@ -1,0 +1,14 @@
+__pycache__
+*.pyc
+*.pyo
+.env.local
+.git
+.gitignore
+*.md
+.vscode
+.idea
+data/
+logs/
+*.egg-info
+dist/
+build/
