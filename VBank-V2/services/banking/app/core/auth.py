@@ -57,6 +57,12 @@ async def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
 
     session = await get_session(jti)
+    if not session:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked")
+
+    if session.get("email") != email or session.get("user_id") != user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session/token mismatch")
+
     return {"email": email, "user_id": user_id, "jti": jti, "session": session}
 
 

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Optional, List
 
 from loguru import logger
+from pymongo import ReturnDocument
 
 from app.config import get_settings
 from app.db.mongodb import get_users_collection, get_transactions_collection
@@ -94,6 +95,24 @@ async def update_user_balance(email: str, new_balance: float) -> bool:
     return False
 
 
+async def _adjust_balance_atomic(email: str, delta: float, require_min_balance: float = None) -> Optional[float]:
+    users = get_users_collection()
+    query = {"email": email}
+    if require_min_balance is not None:
+        query["balance"] = {"$gte": require_min_balance}
+
+    updated = await users.find_one_and_update(
+        query,
+        {"$inc": {"balance": delta}, "$set": {"updated_at": datetime.utcnow()}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not updated:
+        return None
+
+    await invalidate_user_cache(email)
+    return float(updated["balance"])
+
+
 # ── Transactions ────────────────────────────────────────────────────────────
 
 async def create_transaction(
@@ -140,26 +159,30 @@ async def get_transaction_count(email: str) -> int:
 # ── Transfer logic ──────────────────────────────────────────────────────────
 
 async def transfer_money(from_email: str, to_user_id: str, amount: float) -> dict:
-    sender = await get_user_by_email(from_email)
-    if not sender:
-        return {"success": False, "error": "Sender not found"}
-    if sender["balance"] < amount:
-        return {"success": False, "error": "Insufficient balance"}
-
     recipient = await get_user_by_identifier(to_user_id)
     if not recipient:
         return {"success": False, "error": f"Recipient '{to_user_id}' not found"}
     if recipient["email"] == from_email:
         return {"success": False, "error": "Cannot transfer to yourself"}
 
-    new_sender_bal = sender["balance"] - amount
-    new_recip_bal = recipient["balance"] + amount
+    new_sender_bal = await _adjust_balance_atomic(from_email, -amount, require_min_balance=amount)
+    if new_sender_bal is None:
+        return {"success": False, "error": "Insufficient balance"}
 
-    await update_user_balance(from_email, new_sender_bal)
-    await update_user_balance(recipient["email"], new_recip_bal)
+    new_recip_bal = await _adjust_balance_atomic(recipient["email"], amount)
+    if new_recip_bal is None:
+        # Best-effort compensation in case recipient update fails.
+        await _adjust_balance_atomic(from_email, amount)
+        return {"success": False, "error": "Recipient update failed"}
 
-    debit_tx = await create_transaction(from_email, "Debit", amount, recipient["email"])
-    await create_transaction(recipient["email"], "Credit", amount, from_email)
+    try:
+        debit_tx = await create_transaction(from_email, "Debit", amount, recipient["email"])
+        await create_transaction(recipient["email"], "Credit", amount, from_email)
+    except Exception as e:
+        logger.error(f"Transaction record write failed, compensating balances: {e}")
+        await _adjust_balance_atomic(from_email, amount)
+        await _adjust_balance_atomic(recipient["email"], -amount)
+        return {"success": False, "error": "Transfer failed while recording transaction"}
 
     logger.info(f"Transfer OK: {from_email} → {to_user_id} ${amount:.2f}")
     return {

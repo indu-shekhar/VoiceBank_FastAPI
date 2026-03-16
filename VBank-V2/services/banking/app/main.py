@@ -24,6 +24,11 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.SERVICE_NAME} …")
 
+    if (not settings.DEBUG) and (
+        settings.JWT_SECRET_KEY == "CHANGE_ME_WITH_ENV_SECRET" or len(settings.JWT_SECRET_KEY) < 32
+    ):
+        raise RuntimeError("Unsafe JWT_SECRET_KEY. Set a strong secret via environment variables.")
+
     await connect_to_mongodb()
     await connect_to_redis()
     await start_http_client()
@@ -64,7 +69,7 @@ Main banking gateway with biometric authentication.
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.get_cors_allow_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

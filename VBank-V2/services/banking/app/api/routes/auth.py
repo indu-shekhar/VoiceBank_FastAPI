@@ -16,6 +16,8 @@ from app.core.biometric_client import (
 )
 from app.db.repository import create_user, get_user_by_email, user_exists
 from app.core.auth import create_user_session
+from app.db.redis_client import check_rate_limit
+from app.utils.validation import read_and_validate_upload
 
 settings = get_settings()
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
@@ -43,15 +45,29 @@ async def register(
     audio: UploadFile = File(..., description="Voice sample (3-10 s)"),
     face_image: UploadFile = File(..., description="Front-facing face photo"),
 ):
+    allowed, retry_after = await check_rate_limit(
+        key=f"register:{email.lower()}",
+        limit=settings.LOGIN_RATE_LIMIT_ATTEMPTS,
+        window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"Too many attempts. Retry after {retry_after}s")
+
     if await user_exists(email):
         raise HTTPException(status_code=400, detail="Email already registered")
 
-    audio_bytes = await audio.read()
-    face_bytes = await face_image.read()
-    if not audio_bytes:
-        raise HTTPException(status_code=400, detail="Empty audio file")
-    if not face_bytes:
-        raise HTTPException(status_code=400, detail="Empty face image")
+    audio_bytes = await read_and_validate_upload(
+        audio,
+        field_name="audio",
+        allowed_mime_types=settings.get_allowed_audio_mime_types(),
+        max_bytes=settings.MAX_AUDIO_FILE_BYTES,
+    )
+    face_bytes = await read_and_validate_upload(
+        face_image,
+        field_name="face_image",
+        allowed_mime_types=settings.get_allowed_image_mime_types(),
+        max_bytes=settings.MAX_IMAGE_FILE_BYTES,
+    )
 
     logger.info(f"Registering {email} …")
 
@@ -102,16 +118,30 @@ async def login(
     audio: UploadFile = File(..., description="Voice sample"),
     face_image: UploadFile = File(..., description="Face photo"),
 ):
+    allowed, retry_after = await check_rate_limit(
+        key=f"login:{email.lower()}",
+        limit=settings.LOGIN_RATE_LIMIT_ATTEMPTS,
+        window_seconds=settings.LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"Too many attempts. Retry after {retry_after}s")
+
     user = await get_user_by_email(email, use_cache=False)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    audio_bytes = await audio.read()
-    face_bytes = await face_image.read()
-    if not audio_bytes:
-        raise HTTPException(status_code=400, detail="Empty audio file")
-    if not face_bytes:
-        raise HTTPException(status_code=400, detail="Empty face image")
+    audio_bytes = await read_and_validate_upload(
+        audio,
+        field_name="audio",
+        allowed_mime_types=settings.get_allowed_audio_mime_types(),
+        max_bytes=settings.MAX_AUDIO_FILE_BYTES,
+    )
+    face_bytes = await read_and_validate_upload(
+        face_image,
+        field_name="face_image",
+        allowed_mime_types=settings.get_allowed_image_mime_types(),
+        max_bytes=settings.MAX_IMAGE_FILE_BYTES,
+    )
 
     logger.info(f"Login attempt: {email}")
 

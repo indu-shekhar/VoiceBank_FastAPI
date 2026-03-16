@@ -46,6 +46,66 @@ def get_redis() -> aioredis.Redis:
     return _redis
 
 
+async def check_rate_limit(key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
+    """Return (allowed, retry_after_seconds)."""
+    try:
+        bucket = f"rl:{key}"
+        count = await _redis.incr(bucket)
+        if count == 1:
+            await _redis.expire(bucket, window_seconds)
+        ttl = await _redis.ttl(bucket)
+        return count <= limit, max(ttl, 0)
+    except Exception as e:
+        logger.error(f"check_rate_limit failed: {e}")
+        return True, 0
+
+
+async def acquire_transfer_lock(transaction_token: str, ttl_seconds: int = 30) -> bool:
+    try:
+        key = f"lock:pending_tx:{transaction_token}"
+        return bool(await _redis.set(key, "1", ex=ttl_seconds, nx=True))
+    except Exception as e:
+        logger.error(f"acquire_transfer_lock failed: {e}")
+        return False
+
+
+async def release_transfer_lock(transaction_token: str) -> bool:
+    try:
+        await _redis.delete(f"lock:pending_tx:{transaction_token}")
+        return True
+    except Exception as e:
+        logger.error(f"release_transfer_lock failed: {e}")
+        return False
+
+
+async def get_idempotency_result(scope: str, actor_id: str, idempotency_key: str) -> Optional[dict]:
+    try:
+        raw = await _redis.get(f"idemp:{scope}:{actor_id}:{idempotency_key}")
+        return json.loads(raw) if raw else None
+    except Exception as e:
+        logger.error(f"get_idempotency_result failed: {e}")
+        return None
+
+
+async def set_idempotency_result(
+    scope: str,
+    actor_id: str,
+    idempotency_key: str,
+    payload: dict,
+    ttl_seconds: int,
+) -> bool:
+    try:
+        await _redis.setex(
+            f"idemp:{scope}:{actor_id}:{idempotency_key}",
+            ttl_seconds,
+            json.dumps(payload, cls=_SafeEncoder),
+        )
+        return True
+    except Exception as e:
+        logger.error(f"set_idempotency_result failed: {e}")
+        return False
+
+
 # ── Sessions ────────────────────────────────────────────────────────────────
 
 async def set_session(session_id: str, data: dict, ttl: int = None) -> bool:
