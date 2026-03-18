@@ -66,20 +66,25 @@ def predict_intent(text: str) -> Tuple[str, float]:
 def extract_transfer_entities(text: str) -> Optional[dict]:
     text = text.lower()
     patterns = [
-        r"(?:transfer|send|pay)\s*\$?(\d+(?:\.\d{2})?)\s*(?:dollars?)?\s*to\s+(\w+)",
-        r"(?:transfer|send|pay)\s+(\w+)\s*\$?(\d+(?:\.\d{2})?)",
-        r"(\d+(?:\.\d{2})?)\s*(?:dollars?)?\s*to\s+(\w+)",
+        r"(?i)(?:send|transfer|give|forward|pay|dispatch|deliver|allocate|wire|remit)?\s*(?:\$)?(\d+(?:\.\d{2})?)\s*(?:to|for|towards)?\s*([a-zA-Z]+)|([a-zA-Z]+)\s*(?:needs|requires|deserves|expects|asked for|requested|waiting for|could use|should receive|might need)\s*(?:\$)?(\d+(?:\.\d{2})?)"
     ]
     for pat in patterns:
         m = re.search(pat, text)
         if m:
             g = m.groups()
-            if g[0].replace(".", "").isdigit():
-                amount, name = g[0], g[1] if len(g) > 1 else None
-            else:
-                name, amount = g[0], g[1] if len(g) > 1 else None
+            amount = None
+            name = None
+            if g[0]:
+                amount = g[0]
+                name = g[1]
+            elif g[3]:
+                amount = g[3]
+                name = g[2]
             if amount and name:
-                return {"name": name.capitalize(), "amount": float(amount)}
+                try:
+                    return {"name": name.capitalize(), "amount": float(amount)}
+                except ValueError:
+                    pass
 
     m = re.search(r"\$?(\d+(?:\.\d{2})?)", text)
     if m:
