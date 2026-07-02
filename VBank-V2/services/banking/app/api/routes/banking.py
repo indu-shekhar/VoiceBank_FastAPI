@@ -44,6 +44,7 @@ from app.db.repository import (
 from app.core.otp import create_and_store_otp, verify_otp_text, transcribe_audio_bytes, delete_user_otp
 from app.core.intent import classify_and_extract
 from app.core.biometric_client import verify_voice
+from app.core.indic_pipeline import transcribe_and_translate, translate_text_to_english, detect_script_language
 from app.db.redis_client import (
     get_redis,
     check_rate_limit,
@@ -344,7 +345,13 @@ async def verify_otp(
 
 @router.post("/intent", response_model=IntentResponse, summary="Classify text intent")
 async def classify_intent(request: IntentRequest, current_user: dict = Depends(get_current_user)):
-    r = classify_and_extract(request.text)
+    text = request.text
+    # Detect and translate Indian language text before classification.
+    # Explicit language code takes priority; otherwise auto-detect from Unicode script.
+    src_lang = request.language or detect_script_language(text)
+    if src_lang and src_lang != "en":
+        text = await translate_text_to_english(text, src_lang)
+    r = classify_and_extract(text)
     return IntentResponse(intent=r["intent"], entities=r["entities"], confidence=r["confidence"])
 
 
@@ -383,14 +390,22 @@ async def process_voice_command(
             intent="unknown",
         )
 
+    # Multilingual STT + translation: transcription is in native script,
+    # text is the English translation used for intent classification.
     try:
-        text = await transcribe_audio_bytes(audio_bytes)
+        text, detected_lang = await transcribe_and_translate(audio_bytes)
     except Exception as e:
-        logger.error(f"Transcription error: {e}")
-        raise HTTPException(status_code=500, detail="Transcription failed")
+        logger.error(f"Multilingual pipeline error: {e}")
+        raise HTTPException(status_code=500, detail="Speech processing failed")
 
     if not text:
-        return VoiceCommandResponse(success=False, error="Could not understand speech", transcription="", intent="unknown")
+        return VoiceCommandResponse(
+            success=False,
+            error="Could not understand speech",
+            transcription="",
+            detected_language=None,
+            intent="unknown",
+        )
 
     r = classify_and_extract(text)
     result = None
@@ -423,6 +438,7 @@ async def process_voice_command(
                 return VoiceCommandResponse(
                     success=False,
                     transcription=text,
+                    detected_language=detected_lang,
                     intent=r["intent"],
                     confidence=r["confidence"],
                     entities=r["entities"],
@@ -436,6 +452,7 @@ async def process_voice_command(
 
     return VoiceCommandResponse(
         transcription=text,
+        detected_language=detected_lang,
         intent=r["intent"],
         confidence=r["confidence"],
         entities=r["entities"],

@@ -1,3 +1,6 @@
+# Use PyTorch CPU-only wheels to avoid pulling in the 2.5 GB CUDA build
+--extra-index-url https://download.pytorch.org/whl/cpu
+
 # Banking Service (gateway)
 fastapi>=0.109.0
 uvicorn[standard]>=0.27.0
@@ -13,9 +16,20 @@ redis>=5.0.0
 # JWT auth
 python-jose[cryptography]>=3.3.0
 
-# Speech recognition (OTP verification)
+# Speech recognition (OTP verification — English only, unchanged)
 SpeechRecognition>=3.10.0
 pydub>=0.25.1
+
+# Multilingual STT — voice commands (faster-whisper uses CTranslate2 for CPU efficiency)
+faster-whisper>=1.0.0
+
+# PyTorch (CPU) + HuggingFace — required by IndicTrans2 translation model
+torch>=2.0.0
+transformers>=4.36.0
+
+# Indic→English translation (IndicTrans2 distilled 200M)
+IndicTransToolkit>=0.1.0
+sentencepiece>=0.1.99
 
 # ML — intent classification
 scikit-learn>=1.3.0

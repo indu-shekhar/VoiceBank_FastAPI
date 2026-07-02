@@ -115,6 +115,7 @@ class TransferVerifyResponse(BaseModel):
 
 class VoiceCommandResponse(BaseModel):
     transcription: str
+    detected_language: Optional[str] = None
     intent: str
     confidence: Optional[float] = None
     entities: Optional[dict] = None
@@ -127,6 +128,7 @@ class VoiceCommandResponse(BaseModel):
 
 class IntentRequest(BaseModel):
     text: str
+    language: Optional[str] = None  # ISO 639-1 code e.g. "hi", "ta" — auto-detected if omitted
 
 
 class IntentResponse(BaseModel):

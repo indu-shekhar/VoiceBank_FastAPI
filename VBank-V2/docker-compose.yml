@@ -101,6 +101,8 @@ services:
       - FACE_AUTH_SERVICE_URL=http://face-auth:8002
       - MONGODB_URL=mongodb://admin:voicebank_secret_2024@mongodb:27017/voicebank?authSource=admin
       - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - banking_nlp_models:/tmp/nlp_models  # persists ~2 GB of ML model weights across restarts
     depends_on:
       mongodb:
         condition: service_healthy
@@ -115,7 +117,7 @@ services:
       interval: 15s
       timeout: 10s
       retries: 3
-      start_period: 30s
+      start_period: 120s
 
 volumes:
   mongodb_data:
@@ -123,4 +125,6 @@ volumes:
   redis_data:
     driver: local
   voice_models:
+    driver: local
+  banking_nlp_models:
     driver: local

@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     OTP_VERIFY_RATE_LIMIT_ATTEMPTS: int = 5
     OTP_VERIFY_RATE_LIMIT_WINDOW_SECONDS: int = 300
 
+    # Multilingual NLP pipeline (voice-command only; OTP uses Google STT)
+    WHISPER_MODEL_SIZE: str = "medium"           # tiny/base/small/medium/large-v3-turbo
+    WHISPER_COMPUTE_TYPE: str = "int8"           # int8 for CPU efficiency
+    INDIC_TRANS_MODEL: str = "ai4bharat/indictrans2-indic-en-dist-200M"
+    NLP_MODEL_CACHE_DIR: str = "/tmp/nlp_models" # overridden by Docker volume mount
+
     def get_allowed_audio_mime_types(self) -> set[str]:
         return {x.strip().lower() for x in self.ALLOWED_AUDIO_MIME_TYPES.split(",") if x.strip()}
 

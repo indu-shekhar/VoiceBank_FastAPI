@@ -3,6 +3,8 @@ Banking Service — FastAPI application entry-point.
 """
 from contextlib import asynccontextmanager
 
+import asyncio
+
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +15,7 @@ from app.db.mongodb import connect_to_mongodb, close_mongodb_connection, get_dat
 from app.db.redis_client import connect_to_redis, close_redis_connection, get_redis
 from app.core.biometric_client import start_http_client, stop_http_client
 from app.core.intent import train_model
+from app.core.indic_pipeline import warm_up_pipeline
 from app.api.routes.auth import router as auth_router
 from app.api.routes.banking import router as banking_router
 from app.api.schemas import HealthResponse
@@ -33,6 +36,10 @@ async def lifespan(app: FastAPI):
     await connect_to_redis()
     await start_http_client()
     train_model()
+
+    # Pre-load faster-whisper + IndicTrans2 so the first voice command has no cold-start delay.
+    # warm_up_pipeline() is sync and CPU-heavy; run in thread pool to avoid blocking the loop.
+    await asyncio.get_running_loop().run_in_executor(None, warm_up_pipeline)
 
     logger.info(f"{settings.SERVICE_NAME} ready on :{settings.SERVICE_PORT}")
     yield

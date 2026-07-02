@@ -1,5 +1,10 @@
 """
 Banking Service — Intent classification & entity extraction (TF-IDF + LogReg).
+
+After the multilingual pipeline translates audio to English, this module
+receives English text and classifies it. The NER helpers below also handle
+Indian number-system terms (lakh, crore, thousand) and currency markers
+(rupees, Rs, INR) that survive translation via IndicTrans2.
 """
 import re
 from typing import Optional, Tuple
@@ -63,32 +68,80 @@ def predict_intent(text: str) -> Tuple[str, float]:
     return intent, confidence
 
 
-def extract_transfer_entities(text: str) -> Optional[dict]:
-    text = text.lower()
-    patterns = [
-        r"(?i)(?:send|transfer|give|forward|pay|dispatch|deliver|allocate|wire|remit)?\s*(?:\$)?(\d+(?:\.\d{2})?)\s*(?:to|for|towards)?\s*([a-zA-Z]+)|([a-zA-Z]+)\s*(?:needs|requires|deserves|expects|asked for|requested|waiting for|could use|should receive|might need)\s*(?:\$)?(\d+(?:\.\d{2})?)"
-    ]
-    for pat in patterns:
-        m = re.search(pat, text)
-        if m:
-            g = m.groups()
-            amount = None
-            name = None
-            if g[0]:
-                amount = g[0]
-                name = g[1]
-            elif g[3]:
-                amount = g[3]
-                name = g[2]
-            if amount and name:
-                try:
-                    return {"name": name.capitalize(), "amount": float(amount)}
-                except ValueError:
-                    pass
+# ---------------------------------------------------------------------------
+# Indian number system helpers
+# ---------------------------------------------------------------------------
 
-    m = re.search(r"\$?(\d+(?:\.\d{2})?)", text)
+_CURRENCY_RE = re.compile(r'\b(?:rupees?|rs\.?|inr|paisa|paise|₹)\b', re.I)
+
+_INDIAN_MULTIPLIERS: dict[str, float] = {
+    "lakh":     100_000.0,
+    "lac":      100_000.0,
+    "crore":  10_000_000.0,
+    "cr":     10_000_000.0,
+    "thousand":   1_000.0,
+}
+
+# Regex fragment matching a numeric amount optionally followed by an Indian multiplier
+_AMT_FRAG = r"(?:\$)?(\d+(?:\.\d+)?(?:\s*(?:lakh|lac|crore|cr|thousand))?)"
+
+# Action verbs (English + words IndicTrans2 may produce)
+_VERB_FRAG = (
+    r"(?:send|transfer|give|forward|pay|dispatch|deliver|"
+    r"allocate|wire|remit|deposit|credit)"
+)
+
+# Prepositions
+_PREP_FRAG = r"(?:to|for|towards|unto)"
+
+# "needs / requires / …" verbs
+_NEED_FRAG = (
+    r"(?:needs?|requires?|deserves?|expects?|asked\s+for|"
+    r"requested|could\s+use|should\s+receive|might\s+need|is\s+waiting\s+for)"
+)
+
+
+def _parse_amount(raw: str) -> Optional[float]:
+    """
+    Parse a raw amount string that may include Indian multipliers.
+    Examples: "2 lakh", "2.5 crore", "100", "$500", "10 thousand"
+    """
+    raw = _CURRENCY_RE.sub("", raw).strip()
+    m = re.search(r'(\d+(?:\.\d+)?)\s*(lakh|lac|crore|cr|thousand)\b', raw, re.I)
     if m:
-        return {"amount": float(m.group(1)), "name": None}
+        return float(m.group(1)) * _INDIAN_MULTIPLIERS[m.group(2).lower()]
+    m = re.search(r'\$?(\d+(?:\.\d{1,2})?)', raw)
+    if m:
+        return float(m.group(1))
+    return None
+
+
+def extract_transfer_entities(text: str) -> Optional[dict]:
+    # Work on lower-cased text with currency markers stripped for easier matching
+    clean = _CURRENCY_RE.sub("", text.lower()).strip()
+
+    # Pattern A: "[verb?] <amount> [to|for] <name>"
+    pat_a = rf"{_VERB_FRAG}?\s*{_AMT_FRAG}\s*(?:(?:rupees?|rs\.?|inr)?\s*)?{_PREP_FRAG}\s*([a-zA-Z]+)"
+    m = re.search(pat_a, clean, re.I)
+    if m:
+        raw_amount, name = m.group(1).strip(), m.group(2).strip()
+        amount = _parse_amount(raw_amount)
+        if amount is not None and name:
+            return {"name": name.capitalize(), "amount": amount}
+
+    # Pattern B: "<name> needs/requires <amount>"
+    pat_b = rf"([a-zA-Z]+)\s+{_NEED_FRAG}\s+{_AMT_FRAG}"
+    m = re.search(pat_b, clean, re.I)
+    if m:
+        name, raw_amount = m.group(1).strip(), m.group(2).strip()
+        amount = _parse_amount(raw_amount)
+        if amount is not None:
+            return {"name": name.capitalize(), "amount": amount}
+
+    # Fallback: extract any amount present in the text
+    amount = _parse_amount(clean)
+    if amount is not None:
+        return {"amount": amount, "name": None}
     return None
 
 
